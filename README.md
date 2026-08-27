@@ -122,6 +122,13 @@ for a Kalman Filter: correcting imperfect initial state assumptions using
 real-time measurement feedback, rather than relying on open-loop 
 simulation alone.
 
+![Measured vs Predicted Voltage](measured_vs_predicted_voltage.png)
+
+The initial ~0.17V gap (driven by the imperfect assumed starting SoC) 
+narrows rapidly, with the two curves becoming visually indistinguishable 
+by roughly t=75-100s as the ECM's relaxation dynamics correctly capture 
+the real voltage recovery shape.
+
 ## 6. Known Limitation: Cross-Sample OCV/ECM Inconsistency
 
 Investigated whether a different starting SoC could better reconcile the 

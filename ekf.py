@@ -155,4 +155,32 @@ plt.grid(True)
 plt.savefig("ekf_vs_openloop.png")
 print("Saved!")
 
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+soc_sim = 50.0
+v1_sim = -0.0164
+
+predicted_voltages = []
+
+for i in range(len(t_test)):
+    if i == 0:
+        v_pred = predict_voltage(soc_sim, v1_sim, current_test[i], R0, soc_to_voltage_ocv)
+    else:
+        dt = t_test[i] - t_test[i - 1]
+        soc_sim, v1_sim = predict_state(soc_sim, v1_sim, current_test[i], dt, rated_capacity, R1_val, tau_val)
+        v_pred = predict_voltage(soc_sim, v1_sim, current_test[i], R0, soc_to_voltage_ocv)
+
+    predicted_voltages.append(v_pred)
+plt.figure()
+plt.plot(t_test, voltage_actual, label="Measured voltage", marker="o")
+plt.plot(t_test, predicted_voltages, label="ECM-predicted voltage", marker="o")
+plt.xlabel("Time (s)")
+plt.ylabel("Voltage (V)")
+plt.title("Measured vs ECM-Predicted Terminal Voltage")
+plt.legend()
+plt.grid(True)
+plt.savefig("measured_vs_predicted_voltage.png")
+print("Saved!")
 
