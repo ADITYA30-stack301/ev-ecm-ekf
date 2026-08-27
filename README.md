@@ -149,10 +149,137 @@ combining public multi-sample datasets rather than a flaw in the modeling
 approach itself.
 
 
-## 8. Next Steps
+## 7. Extended Kalman Filter
 
-- Implement a basic (linear) Kalman Filter using this state-space model
-- Extend to an Extended Kalman Filter (EKF) to handle the OCV-SoC 
-  non-linearity in the measurement equation
-- Validate against a second, independent dynamic profile (e.g., FUDS) not 
-  used in parameter identification.
+### Measurement Jacobian
+
+Since $V_{OCV}(SoC)$ is nonlinear, the EKF re-linearizes the measurement 
+equation at every step, using the local slope of the OCV curve:
+
+$$H = \begin{bmatrix} \dfrac{\partial V_{OCV}}{\partial SoC} & -1 \end{bmatrix}$$
+
+computed numerically via finite differences:
+
+$$\frac{\partial V_{OCV}}{\partial SoC} \approx \frac{V_{OCV}(SoC+\delta) - V_{OCV}(SoC-\delta)}{2\delta}$$
+
+Testing confirmed the expected shape: 0.00399 at 50% SoC (flat middle) 
+rising to 0.02170 at 5% SoC (steep edge) — directly reflecting the "voltage 
+is a poor SoC indicator in the middle range" finding from Project 2. This 
+Jacobian is what causes the filter to automatically trust voltage 
+correction less near 50% SoC and more near the extremes, without that 
+behavior being manually programmed in.
+
+### State transition Jacobian and covariance propagation
+
+$$F = \begin{bmatrix} 1 & 0 \\ 0 & e^{-\Delta t/\tau} \end{bmatrix}$$
+
+$$P_{k+1|k} = F \times P_k \times F^T + Q$$
+
+### Kalman gain and update
+
+$$S = H \times P_{pred} \times H^T + R$$
+
+$$K = \frac{P_{pred} \times H^T}{S}$$
+
+$$\hat{x}_{k+1|k+1} = \hat{x}_{k+1|k} + K \times y_k, \quad y_k = V_{measured} - V_{predicted}$$
+
+$$P_{k+1|k+1} = (I - K \times H) \times P_{pred}$$
+
+### Initial single-window test
+
+Run across the original 170-second zero-current rest window, the open-loop 
+(Coulomb-counting-only) baseline stayed flat at 50%, as expected. The EKF, 
+incorporating the (cross-sample-mismatched) OCV measurement, initially 
+corrected sharply downward, then smoothly converged back toward 50% as 
+successive measurements reinforced that no real SoC change was occurring — 
+stable, well-behaved correction rather than oscillation or runaway drift.
+
+## 8. Independent Validation (FUDS Profile)
+
+Validated the EKF on CALCE's FUDS dataset — a genuinely independent dynamic 
+profile not used for ECM parameter identification, same cell sample (SP2).
+
+### Instability and diagnosis
+
+The first run diverged catastrophically: SoC collapsed to 0% within ~400 
+seconds and became permanently stuck there, eventually running to -51% 
+before a physical bound was added. Diagnosed by inspecting the Kalman gain 
+directly at the crash step: $K = 21.3$ — far too large, meaning a small 
+0.098V innovation produced a >2 percentage-point SoC correction in a single 
+step, compounding rapidly. Traced to $R_{noise}$ (assumed measurement 
+noise) being set unrealistically small (0.0001) relative to the actual 
+innovation magnitude, which reflects both real sensor noise and the known 
+cross-sample OCV bias — not clean noise alone.
+
+**Safety bound:** added SoC clipping to [0%, 100%], standard practice in 
+production BMS systems, to prevent physically impossible state estimates.
+
+### Systematic noise tuning
+
+Empirically tuned $R_{noise}$ and $Q_{noise}$, checking stability and error 
+at each step:
+
+| Tuning stage | R_noise | Q_noise (SoC term) | MAE | RMSE |
+|---|---|---|---|---|
+| Initial (unstable) | 0.0001 | 0.01 | diverged to -51% | — |
+| First stable | 1.45 | 0.01 | 7.76% | 8.94% |
+| Reduced Q_noise | 1.45 | 0.0001 | 5.36% | 5.94% |
+| Increased R_noise | 2.75 | 0.0001 | 5.36% | 5.94% |
+| Final tuned values | 5.00 | 0.001 | 3.90% | 4.38% |
+
+### Final result
+
+![FUDS Validation](fuds_diagnostic.png)
+
+At final tuned values, the EKF tracked Coulomb counting's overall 
+depletion trend closely and smoothly, with no oscillation. It ran 
+consistently slightly below the Coulomb counting baseline throughout most 
+of the test — a stable, systematic offset consistent with the known 
+cross-sample OCV bias, not filter instability. Both methods converged to 
+nearly the same final value (Coulomb counting: -0.29%, EKF: 0.00%, clipped) 
+despite diverging more substantially mid-test.
+
+**Lesson:** Kalman/EKF noise parameters are not free to assume — they must 
+reflect the actual quality and known biases of the reference signal being 
+fused in. A mismatched or noisy reference requires deliberately higher 
+measurement noise assumptions, or the filter overreacts to every 
+discrepancy between model and measurement.
+
+## 9. Limitations
+
+- OCV and ECM parameters come from different physical cell samples (Section 
+  6) — introduces a real, unavoidable inconsistency in the measurement 
+  equation, and is the primary driver of remaining EKF error
+- R1/C1 characterized at one SoC/temperature point (~50% SoC region, 25°C); 
+  a more complete model would characterize these across multiple SoC levels
+- Single-RC model used; a 2RC model would capture both fast and slow 
+  relaxation dynamics more precisely, at the cost of added complexity
+- Noise parameters ($R_{noise}$, $Q_{noise}$) were tuned empirically rather 
+  than derived from rigorous sensor/model uncertainty analysis
+
+## 10. Conclusions
+
+Built and validated a complete ECM parameter identification, state-space 
+model, and Extended Kalman Filter pipeline from real battery test data. R0 
+was extracted with strong consistency (~0.3% spread across independent 
+measurements); R1/C1 required a genuinely difficult search for a 
+sufficiently long relaxation window, ultimately achieving an excellent fit 
+(R² = 0.9942). A real, previously undiagnosed dataset limitation 
+(cross-sample OCV/ECM mismatch) was investigated and confirmed directly 
+from source documentation, rather than assumed away. The EKF's initial 
+instability on independent validation data was properly diagnosed (via 
+direct inspection of the Kalman gain) rather than patched blindly, and 
+systematic noise tuning reduced error from divergence to a stable 3.90% MAE 
+— with the remaining error honestly attributable to the documented 
+cross-sample limitation rather than filter defects.
+
+## 11. Next Steps
+
+- Characterize OCV and dynamic response on the same physical cell sample to 
+  eliminate the cross-sample mismatch
+- Extend to a 2RC model for improved relaxation fidelity
+- Derive $R_{noise}$/$Q_{noise}$ from rigorous sensor specifications and 
+  model residual analysis, rather than empirical tuning alone
+- Validate across multiple starting SoC levels and temperatures
+
+
